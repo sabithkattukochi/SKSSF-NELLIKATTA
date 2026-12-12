@@ -3,7 +3,7 @@
 
   const POSTER_WIDTH = 1080;
   const POSTER_HEIGHT = 1350;
-  const FONT_STACK = '"Noto Sans Malayalam", "Anek Malayalam", "Nirmala UI", "Segoe UI", Roboto, sans-serif';
+  const FONT_STACK = '"Noto Sans Malayalam", "Anek Malayalam", "Malayalam Sangam MN", "Kohinoor Malayalam", "Nirmala UI", "Segoe UI", Roboto, sans-serif';
 
   // Circular photo slot geometry (shared with hit-testing in app.js)
   const PHOTO_SLOT = {
@@ -65,6 +65,30 @@
       nameColor: "#451a03",
     },
   };
+
+  function measureVisualTextWidth(ctx, text) {
+    const m = ctx.measureText(text);
+    if (
+      typeof m.actualBoundingBoxLeft === "number" &&
+      typeof m.actualBoundingBoxRight === "number"
+    ) {
+      return Math.max(m.width, m.actualBoundingBoxLeft + m.actualBoundingBoxRight);
+    }
+    return m.width;
+  }
+
+  function fitFontSize(ctx, text, maxWidth, weight, startSize, minSize) {
+    let size = startSize;
+    while (size > minSize) {
+      ctx.font = `${weight} ${size}px ${FONT_STACK}`;
+      if (measureVisualTextWidth(ctx, text) <= maxWidth) {
+        return size;
+      }
+      size -= 2;
+    }
+    ctx.font = `${weight} ${minSize}px ${FONT_STACK}`;
+    return minSize;
+  }
 
   function drawRoundedRectPath(ctx, x, y, w, h, r) {
     const radius = Math.min(r, w / 2, h / 2);
@@ -357,17 +381,20 @@
 
     ctx.textAlign = "center";
     ctx.textBaseline = "middle";
-    ctx.font = `700 22px ${FONT_STACK}`;
+    fitFontSize(ctx, "SKSSF NELLIKATTA UNIT  •  പ്രവർത്തന ഫണ്ട് സമാഹരണം", 960, 700, 22, 16);
     ctx.fillStyle = theme.goldLight;
-    ctx.fillText("SKSSF NELLIKATTA UNIT  •  പ്രവർത്തന ഫണ്ട് സമാഹരണം", w / 2, h - 34, 960);
+    ctx.fillText("SKSSF NELLIKATTA UNIT  •  പ്രവർത്തന ഫണ്ട് സമാഹരണം", w / 2, h - 34);
 
     // Ornamental badge pill directly below the photo circle
-    ctx.font = `800 32px ${FONT_STACK}`;
-    const measuredBadgeW = ctx.measureText(badgeText).width;
-    const pillW = Math.min(860, Math.max(500, measuredBadgeW + 140));
-    const pillH = 76;
+    const maxPillW = 860;
+    const minPillW = 540;
+    const starReserve = 128; // space for left & right stars + inner padding
+    const fittedBadgeSize = fitFontSize(ctx, badgeText, maxPillW - starReserve, 800, 34, 22);
+    const visualBadgeW = measureVisualTextWidth(ctx, badgeText);
+    const pillW = Math.min(maxPillW, Math.max(minPillW, Math.ceil(visualBadgeW + starReserve + 28)));
+    const pillH = 84;
     const pillX = w / 2 - pillW / 2;
-    const pillY = 1016;
+    const pillY = 1012;
 
     ctx.shadowColor = "rgba(0, 0, 0, 0.22)";
     ctx.shadowBlur = 16;
@@ -385,30 +412,37 @@
     ctx.stroke();
 
     // Inner accent stars beside text
-    drawFourPointStar(ctx, pillX + 38, pillY + pillH / 2, 11, theme.goldLight);
-    drawFourPointStar(ctx, pillX + pillW - 38, pillY + pillH / 2, 11, theme.goldLight);
+    drawFourPointStar(ctx, pillX + 36, pillY + pillH / 2, 10, theme.goldLight);
+    drawFourPointStar(ctx, pillX + pillW - 36, pillY + pillH / 2, 10, theme.goldLight);
 
+    // Clip text strictly inside the inner safe box of the pill so glyphs can never spill out
+    ctx.save();
+    drawRoundedRectPath(ctx, pillX + 54, pillY + 4, pillW - 108, pillH - 8, 999);
+    ctx.clip();
+    ctx.font = `800 ${fittedBadgeSize}px ${FONT_STACK}`;
     ctx.fillStyle = "#ffffff";
-    ctx.fillText(badgeText, w / 2, pillY + pillH / 2 + 2, pillW - 110);
+    ctx.fillText(badgeText, w / 2, pillY + pillH / 2 + 2);
+    ctx.restore();
 
     // Supporter Name directly beneath the badge
     const trimmedName = (supporterName || "").trim();
     if (trimmedName) {
-      ctx.font = `800 46px ${FONT_STACK}`;
+      const displayName = trimmedName.toUpperCase();
+      fitFontSize(ctx, displayName, 880, 800, 46, 26);
       ctx.fillStyle = theme.nameColor;
-      ctx.fillText(trimmedName.toUpperCase(), w / 2, 1164, 880);
+      ctx.fillText(displayName, w / 2, 1166);
 
       // Subtle decorative divider & label
       ctx.fillStyle = theme.goldDeep;
-      ctx.fillRect(w / 2 - 90, 1206, 180, 3);
+      ctx.fillRect(w / 2 - 90, 1208, 180, 3);
 
       ctx.font = `700 20px ${FONT_STACK}`;
       ctx.fillStyle = "#475569";
-      ctx.fillText("CAMPAIGN SUPPORTER", w / 2, 1236);
+      ctx.fillText("CAMPAIGN SUPPORTER", w / 2, 1238);
     } else if (!isExport) {
-      ctx.font = `700 32px ${FONT_STACK}`;
+      fitFontSize(ctx, "നിങ്ങളുടെ പേര് ഇവിടെ കാണാം (YOUR NAME)", 880, 700, 30, 20);
       ctx.fillStyle = "rgba(15, 23, 42, 0.28)";
-      ctx.fillText("നിങ്ങളുടെ പേര് ഇവിടെ കാണാം (YOUR NAME)", w / 2, 1168, 880);
+      ctx.fillText("നിങ്ങളുടെ പേര് ഇവിടെ കാണാം (YOUR NAME)", w / 2, 1170);
     }
 
     ctx.restore();
@@ -572,8 +606,8 @@
     ctx.shadowBlur = 18;
     ctx.shadowOffsetY = 6;
     ctx.fillStyle = titleGrad;
-    ctx.font = `800 68px ${FONT_STACK}`;
-    ctx.fillText(mainTitle, w / 2, 330, w - 120);
+    fitFontSize(ctx, mainTitle, w - 130, 800, 68, 40);
+    ctx.fillText(mainTitle, w / 2, 330);
     ctx.shadowBlur = 0;
     ctx.shadowOffsetY = 0;
 
@@ -588,9 +622,9 @@
 
     // Campaign Date Pill with vector calendar icon
     if (campaignDate) {
-      ctx.font = `800 32px ${FONT_STACK}`;
-      const dateTextW = ctx.measureText(campaignDate).width;
-      const datePillW = Math.min(720, Math.max(360, dateTextW + 116));
+      const fittedDateSize = fitFontSize(ctx, campaignDate, 580, 800, 32, 22);
+      const dateTextW = measureVisualTextWidth(ctx, campaignDate);
+      const datePillW = Math.min(720, Math.max(380, Math.ceil(dateTextW + 124)));
       const datePillH = 58;
       const datePillX = w / 2 - datePillW / 2;
       const datePillY = 426;
@@ -618,14 +652,15 @@
       ctx.lineTo(calX + 19, calY + 6);
       ctx.stroke();
 
+      ctx.font = `800 ${fittedDateSize}px ${FONT_STACK}`;
       ctx.fillStyle = "#ffffff";
-      ctx.fillText(campaignDate, w / 2 + 16, datePillY + datePillH / 2 + 1, datePillW - 86);
+      ctx.fillText(campaignDate, w / 2 + 16, datePillY + datePillH / 2 + 1);
     }
 
     // Islamic Charity Message below date
-    ctx.font = `600 24px ${FONT_STACK}`;
+    fitFontSize(ctx, "“Sadaqah Does Not Decrease Wealth”", w - 160, 600, 24, 18);
     ctx.fillStyle = theme.goldLight;
-    ctx.fillText("“Sadaqah Does Not Decrease Wealth”", w / 2, 524, w - 160);
+    ctx.fillText("“Sadaqah Does Not Decrease Wealth”", w / 2, 524);
     ctx.restore();
 
     // 8. Bottom Ivory & Gold Wave + Badge + Supporter Name

@@ -106,16 +106,34 @@
     });
   }
 
+  function downscaleImageIfNeeded(img, maxDim) {
+    const maxSide = Math.max(img.width, img.height);
+    if (maxSide <= maxDim) {
+      return Promise.resolve(img);
+    }
+    const scale = maxDim / maxSide;
+    const c = document.createElement("canvas");
+    c.width = Math.round(img.width * scale);
+    c.height = Math.round(img.height * scale);
+    const cCtx = c.getContext("2d");
+    cCtx.drawImage(img, 0, 0, c.width, c.height);
+    const scaledUrl = c.toDataURL("image/jpeg", 0.92);
+    c.width = 0;
+    c.height = 0;
+    return loadImage(scaledUrl);
+  }
+
   async function handlePhotoFile(file) {
-    if (!file || !file.type.startsWith("image/")) {
+    if (!file || (file.type && !file.type.startsWith("image/"))) {
       showToast("Please select a valid image file (JPG, PNG, WebP).");
       return;
     }
     try {
       const dataUrl = await readFileAsDataUrl(file);
-      const img = await loadImage(dataUrl);
+      const rawImg = await loadImage(dataUrl);
+      const img = await downscaleImageIfNeeded(rawImg, 1800);
       state.photoImg = img;
-      el.photoUploadLabel.textContent = file.name;
+      el.photoUploadLabel.textContent = file.name || "Selected Photo";
       el.photoStatus.textContent = `Photo Ready (${img.width}×${img.height})`;
       el.photoAdjustPanel.hidden = false;
       resetPhotoTransforms();
@@ -142,21 +160,36 @@
       .replace(/^-+|-+$/g, "");
   }
 
-  function renderExportBlob() {
+  function dataUrlToBlob(dataUrl) {
+    const parts = dataUrl.split(",");
+    const mimeMatch = parts[0].match(/:(.*?);/);
+    const mime = mimeMatch ? mimeMatch[1] : "image/png";
+    const binary = atob(parts[1]);
+    const bytes = new Uint8Array(binary.length);
+    for (let i = 0; i < binary.length; i++) {
+      bytes[i] = binary.charCodeAt(i);
+    }
+    return new Blob([bytes], { type: mime });
+  }
+
+  function renderExportBlobSync() {
     const offscreen = document.createElement("canvas");
     offscreen.width = POSTER_WIDTH;
     offscreen.height = POSTER_HEIGHT;
     const oCtx = offscreen.getContext("2d");
     renderPoster(oCtx, state, assets, { isExport: true });
 
-    return new Promise((resolve) => {
-      offscreen.toBlob((blob) => resolve(blob), "image/png", 1);
-    });
+    const dataUrl = offscreen.toDataURL("image/png");
+    offscreen.width = 0;
+    offscreen.height = 0;
+    return dataUrlToBlob(dataUrl);
   }
 
-  async function downloadPoster() {
-    const blob = await renderExportBlob();
-    if (!blob) {
+  function downloadPoster() {
+    let blob;
+    try {
+      blob = renderExportBlobSync();
+    } catch (_) {
       showToast("Export failed. Please try again.");
       return;
     }
@@ -169,10 +202,11 @@
     const a = document.createElement("a");
     a.href = url;
     a.download = filename;
+    a.style.display = "none";
     document.body.appendChild(a);
     a.click();
     document.body.removeChild(a);
-    setTimeout(() => URL.revokeObjectURL(url), 1000);
+    setTimeout(() => URL.revokeObjectURL(url), 60000);
     showToast(`Downloaded ${filename}`);
   }
 
@@ -192,10 +226,11 @@
   }
 
   async function topShare() {
-    const blob = await renderExportBlob();
-    const file = blob
-      ? new File([blob], "skssf-nellikatta-campaign.png", { type: "image/png" })
-      : null;
+    let file = null;
+    try {
+      const blob = renderExportBlobSync();
+      file = new File([blob], "skssf-nellikatta-campaign.png", { type: "image/png" });
+    } catch (_) {}
 
     if (navigator.share) {
       try {
@@ -243,11 +278,15 @@
     let lastX = 0;
     let lastY = 0;
 
+    // Use click (not pointerdown) so iOS Safari reliably allows opening the file/photo picker
+    el.previewCanvas.addEventListener("click", (e) => {
+      if (!state.photoImg && isPointInsidePhotoCircle(e.clientX, e.clientY)) {
+        el.photoInput.click();
+      }
+    });
+
     el.previewCanvas.addEventListener("pointerdown", (e) => {
       if (!state.photoImg) {
-        if (isPointInsidePhotoCircle(e.clientX, e.clientY)) {
-          el.photoInput.click();
-        }
         return;
       }
       if (e.pointerType === "touch" && !isPointInsidePhotoCircle(e.clientX, e.clientY)) {
@@ -256,7 +295,11 @@
       isDragging = true;
       lastX = e.clientX;
       lastY = e.clientY;
-      el.previewCanvas.setPointerCapture(e.pointerId);
+      if (el.previewCanvas.setPointerCapture) {
+        try {
+          el.previewCanvas.setPointerCapture(e.pointerId);
+        } catch (_) {}
+      }
     });
 
     el.previewCanvas.addEventListener("pointermove", (e) => {
