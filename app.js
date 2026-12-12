@@ -6,6 +6,7 @@
     POSTER_HEIGHT,
     PHOTO_SLOT,
     THEMES,
+    clearTextCache,
     renderPoster,
   } = window.CampaignPoster;
 
@@ -451,7 +452,12 @@
     render();
 
     if (document.fonts && document.fonts.ready) {
-      document.fonts.ready.then(() => render()).catch(() => {});
+      document.fonts.ready
+        .then(() => {
+          clearTextCache();
+          render();
+        })
+        .catch(() => {});
     }
 
     if (window.SKSSF_FLAG_DATA_URL) {

@@ -3,7 +3,7 @@
 
   const POSTER_WIDTH = 1080;
   const POSTER_HEIGHT = 1350;
-  const FONT_STACK = '"Noto Sans Malayalam", "Anek Malayalam", "Malayalam Sangam MN", "Kohinoor Malayalam", "Nirmala UI", "Segoe UI", Roboto, sans-serif';
+  const FONT_STACK = '"Malayalam Sangam MN", "Kohinoor Malayalam", "Nirmala UI", "Noto Sans Malayalam", "Segoe UI", Roboto, sans-serif';
 
   // Circular photo slot geometry (shared with hit-testing in app.js)
   const PHOTO_SLOT = {
@@ -66,28 +66,99 @@
     },
   };
 
-  function measureVisualTextWidth(ctx, text) {
-    const m = ctx.measureText(text);
-    if (
-      typeof m.actualBoundingBoxLeft === "number" &&
-      typeof m.actualBoundingBoxRight === "number"
-    ) {
-      return Math.max(m.width, m.actualBoundingBoxLeft + m.actualBoundingBoxRight);
-    }
-    return m.width;
+  // Offscreen pixel-measured text bitmap cache (bypasses WebKit/iOS Safari
+  // CoreText bugs with textAlign="center" and maxWidth on Malayalam text)
+  const textBitmapCache = new Map();
+
+  function clearTextCache() {
+    textBitmapCache.clear();
   }
 
-  function fitFontSize(ctx, text, maxWidth, weight, startSize, minSize) {
-    let size = startSize;
-    while (size > minSize) {
-      ctx.font = `${weight} ${size}px ${FONT_STACK}`;
-      if (measureVisualTextWidth(ctx, text) <= maxWidth) {
-        return size;
-      }
-      size -= 2;
+  function renderTextBitmap(text, fontSize, weight, fillSpec) {
+    const clean = String(text || "");
+    const cacheKey = `${clean}|${fontSize}|${weight}|${fillSpec.key}`;
+    if (textBitmapCache.has(cacheKey)) {
+      return textBitmapCache.get(cacheKey);
     }
-    ctx.font = `${weight} ${minSize}px ${FONT_STACK}`;
-    return minSize;
+
+    const scratch = document.createElement("canvas");
+    const sCtx = scratch.getContext("2d");
+    sCtx.font = `${weight} ${fontSize}px ${FONT_STACK}`;
+    const estWidth = Math.ceil(sCtx.measureText(clean).width);
+
+    scratch.width = Math.max(1400, Math.ceil(estWidth * 1.5) + 320);
+    scratch.height = Math.max(140, Math.ceil(fontSize * 2.8));
+
+    sCtx.font = `${weight} ${fontSize}px ${FONT_STACK}`;
+    sCtx.textAlign = "left";
+    sCtx.textBaseline = "alphabetic";
+    sCtx.fillStyle = "#ffffff";
+    const baselineY = Math.round(scratch.height * 0.64);
+    sCtx.fillText(clean, 60, baselineY);
+
+    const imgData = sCtx.getImageData(0, 0, scratch.width, scratch.height);
+    const data = imgData.data;
+    const sw = scratch.width;
+    const sh = scratch.height;
+
+    let minX = sw;
+    let minY = sh;
+    let maxX = -1;
+    let maxY = -1;
+
+    for (let y = 0; y < sh; y++) {
+      const rowOffset = y * sw * 4;
+      for (let x = 0; x < sw; x++) {
+        if (data[rowOffset + x * 4 + 3] > 8) {
+          if (x < minX) minX = x;
+          if (x > maxX) maxX = x;
+          if (y < minY) minY = y;
+          if (y > maxY) maxY = y;
+        }
+      }
+    }
+
+    if (maxX < minX || maxY < minY) {
+      const empty = { canvas: null, width: 0, height: 0 };
+      textBitmapCache.set(cacheKey, empty);
+      return empty;
+    }
+
+    const pad = 2;
+    const sx = Math.max(0, minX - pad);
+    const sy = Math.max(0, minY - pad);
+    const tw = Math.min(sw - sx, maxX - minX + 1 + pad * 2);
+    const th = Math.min(sh - sy, maxY - minY + 1 + pad * 2);
+
+    const trimmed = document.createElement("canvas");
+    trimmed.width = tw;
+    trimmed.height = th;
+    const tCtx = trimmed.getContext("2d");
+    tCtx.drawImage(scratch, sx, sy, tw, th, 0, 0, tw, th);
+
+    tCtx.globalCompositeOperation = "source-in";
+    if (typeof fillSpec.apply === "function") {
+      fillSpec.apply(tCtx, tw, th);
+    } else {
+      tCtx.fillStyle = fillSpec.color || "#ffffff";
+    }
+    tCtx.fillRect(0, 0, tw, th);
+    tCtx.globalCompositeOperation = "source-over";
+
+    scratch.width = 0;
+    scratch.height = 0;
+
+    const result = { canvas: trimmed, width: tw, height: th };
+    textBitmapCache.set(cacheKey, result);
+    return result;
+  }
+
+  function drawCenteredBitmap(ctx, bmp, cx, cy, maxWidth) {
+    if (!bmp || !bmp.canvas || bmp.width === 0) return;
+    const scale = maxWidth && bmp.width > maxWidth ? maxWidth / bmp.width : 1;
+    const dw = bmp.width * scale;
+    const dh = bmp.height * scale;
+    ctx.drawImage(bmp.canvas, cx - dw / 2, cy - dh / 2, dw, dh);
   }
 
   function drawRoundedRectPath(ctx, x, y, w, h, r) {
@@ -106,7 +177,6 @@
     ctx.translate(cx, cy);
     ctx.strokeStyle = color;
 
-    // Outer & inner concentric rings
     [1, 0.84, 0.66, 0.48, 0.3].forEach((scale, idx) => {
       ctx.lineWidth = idx === 0 ? 3 : 2;
       ctx.beginPath();
@@ -114,7 +184,6 @@
       ctx.stroke();
     });
 
-    // 16-fold Islamic star petals
     const petals = 16;
     for (let i = 0; i < petals; i++) {
       ctx.save();
@@ -127,7 +196,6 @@
       ctx.quadraticCurveTo(-outerR * 0.12, -outerR * 0.58, 0, -outerR * 0.3);
       ctx.stroke();
 
-      // Small diamond tip
       ctx.beginPath();
       ctx.moveTo(0, -outerR * 0.86);
       ctx.lineTo(outerR * 0.045, -outerR * 0.93);
@@ -138,7 +206,6 @@
       ctx.restore();
     }
 
-    // Interlocking 8-point star (Rub el Hizb style)
     for (let j = 0; j < 2; j++) {
       ctx.save();
       ctx.rotate((j * Math.PI) / 4);
@@ -154,7 +221,6 @@
   function drawHangingLantern(ctx, x, chainTopY, lanternY, scale, theme) {
     ctx.save();
 
-    // Warm radial lantern glow
     const halo = ctx.createRadialGradient(x, lanternY + 46 * scale, 4, x, lanternY + 46 * scale, 96 * scale);
     halo.addColorStop(0, "rgba(253, 224, 71, 0.52)");
     halo.addColorStop(0.5, "rgba(250, 204, 21, 0.16)");
@@ -164,7 +230,6 @@
     ctx.arc(x, lanternY + 46 * scale, 96 * scale, 0, Math.PI * 2);
     ctx.fill();
 
-    // Hanging chain
     ctx.strokeStyle = theme.goldMain;
     ctx.lineWidth = 2.5 * scale;
     ctx.beginPath();
@@ -175,7 +240,6 @@
     ctx.translate(x, lanternY);
     ctx.scale(scale, scale);
 
-    // Top ring & dome
     ctx.strokeStyle = theme.goldLight;
     ctx.lineWidth = 2.5;
     ctx.beginPath();
@@ -190,7 +254,6 @@
     ctx.fill();
     ctx.stroke();
 
-    // Lantern glass body
     const bodyGrad = ctx.createLinearGradient(0, 26, 0, 74);
     bodyGrad.addColorStop(0, "#fef9c3");
     bodyGrad.addColorStop(0.6, "#fde047");
@@ -207,7 +270,6 @@
     ctx.lineWidth = 2.4;
     ctx.stroke();
 
-    // Lattice bars
     ctx.beginPath();
     ctx.moveTo(-7, 26);
     ctx.lineTo(-5, 74);
@@ -215,7 +277,6 @@
     ctx.lineTo(5, 74);
     ctx.stroke();
 
-    // Bottom finial
     ctx.fillStyle = theme.goldDeep;
     ctx.beginPath();
     ctx.moveTo(-14, 74);
@@ -242,26 +303,12 @@
     ctx.restore();
   }
 
-  function drawCrescentIcon(ctx, cx, cy, r, color) {
-    ctx.save();
-    ctx.fillStyle = color;
-    ctx.beginPath();
-    ctx.arc(cx, cy, r, 0, Math.PI * 2);
-    ctx.fill();
-    ctx.globalCompositeOperation = "destination-out";
-    ctx.beginPath();
-    ctx.arc(cx + r * 0.36, cy - r * 0.14, r * 0.84, 0, Math.PI * 2);
-    ctx.fill();
-    ctx.restore();
-  }
-
   function drawSkssfCrest(ctx, flagImg, theme) {
     const cx = 928;
     const cy = 142;
     const r = 88;
 
     ctx.save();
-    // Soft outer golden glow
     const glow = ctx.createRadialGradient(cx, cy, r * 0.6, cx, cy, r + 26);
     glow.addColorStop(0, "rgba(253, 224, 71, 0.35)");
     glow.addColorStop(1, "rgba(253, 224, 71, 0)");
@@ -270,7 +317,6 @@
     ctx.arc(cx, cy, r + 26, 0, Math.PI * 2);
     ctx.fill();
 
-    // White circular crest backdrop so the SKSSF flag integrates cleanly
     ctx.beginPath();
     ctx.arc(cx, cy, r, 0, Math.PI * 2);
     ctx.fillStyle = "#ffffff";
@@ -297,7 +343,6 @@
     }
     ctx.restore();
 
-    // Ornate double gold ring
     ctx.beginPath();
     ctx.arc(cx, cy, r, 0, Math.PI * 2);
     ctx.lineWidth = 6;
@@ -318,7 +363,6 @@
     ctx.strokeStyle = theme.archColor;
     ctx.lineWidth = 3;
 
-    // Outer pointed mihrab arch frame
     ctx.beginPath();
     ctx.moveTo(52, h - 42);
     ctx.lineTo(52, 235);
@@ -327,7 +371,6 @@
     ctx.lineTo(w - 52, h - 42);
     ctx.stroke();
 
-    // Inner subtle hairline arch
     ctx.lineWidth = 1.4;
     ctx.beginPath();
     ctx.moveTo(68, h - 56);
@@ -343,7 +386,6 @@
     const supporterName = state.supporterName;
     const badgeText = (state.badgeText || "ഞാനും പങ്കാളിയായി").trim();
 
-    // Golden outer wave ribbon
     ctx.save();
     const goldWave = ctx.createLinearGradient(0, 960, w, 1320);
     goldWave.addColorStop(0, theme.goldDeep);
@@ -359,7 +401,6 @@
     ctx.closePath();
     ctx.fill();
 
-    // Ivory / pearl wave foreground
     const creamGrad = ctx.createLinearGradient(0, 980, 0, h);
     creamGrad.addColorStop(0, "#ffffff");
     creamGrad.addColorStop(1, "#f1f5f9");
@@ -373,26 +414,29 @@
     ctx.closePath();
     ctx.fill();
 
-    // Bottom dark footer strip
+    // Bottom dark footer strip (pixel-measured for crisp centering on iOS Safari)
     ctx.fillStyle = theme.footerBg;
     ctx.fillRect(0, h - 68, w, 68);
     ctx.fillStyle = theme.goldMain;
     ctx.fillRect(0, h - 72, w, 4);
 
-    ctx.textAlign = "center";
-    ctx.textBaseline = "middle";
-    fitFontSize(ctx, "SKSSF NELLIKATTA UNIT  •  പ്രവർത്തന ഫണ്ട് സമാഹരണം", 960, 700, 22, 16);
-    ctx.fillStyle = theme.goldLight;
-    ctx.fillText("SKSSF NELLIKATTA UNIT  •  പ്രവർത്തന ഫണ്ട് സമാഹരണം", w / 2, h - 34);
+    const footerBmp = renderTextBitmap(
+      "SKSSF NELLIKATTA UNIT  •  പ്രവർത്തന ഫണ്ട് സമാഹരണം",
+      22,
+      700,
+      { key: theme.goldLight, color: theme.goldLight }
+    );
+    drawCenteredBitmap(ctx, footerBmp, w / 2, h - 34, w - 100);
 
     // Ornamental badge pill directly below the photo circle
-    const maxPillW = 860;
-    const minPillW = 540;
-    const starReserve = 128; // space for left & right stars + inner padding
-    const fittedBadgeSize = fitFontSize(ctx, badgeText, maxPillW - starReserve, 800, 34, 22);
-    const visualBadgeW = measureVisualTextWidth(ctx, badgeText);
-    const pillW = Math.min(maxPillW, Math.max(minPillW, Math.ceil(visualBadgeW + starReserve + 28)));
-    const pillH = 84;
+    const badgeBmp = renderTextBitmap(badgeText, 34, 700, {
+      key: "white",
+      color: "#ffffff",
+    });
+    const maxBadgeDrawW = 680;
+    const badgeRenderW = Math.min(maxBadgeDrawW, badgeBmp.width);
+    const pillW = Math.min(860, Math.max(500, Math.ceil(badgeRenderW + 148)));
+    const pillH = Math.max(82, Math.ceil(badgeBmp.height + 36));
     const pillX = w / 2 - pillW / 2;
     const pillY = 1012;
 
@@ -411,38 +455,35 @@
     ctx.strokeStyle = theme.pillBorder;
     ctx.stroke();
 
-    // Inner accent stars beside text
-    drawFourPointStar(ctx, pillX + 36, pillY + pillH / 2, 10, theme.goldLight);
-    drawFourPointStar(ctx, pillX + pillW - 36, pillY + pillH / 2, 10, theme.goldLight);
+    drawFourPointStar(ctx, pillX + 38, pillY + pillH / 2, 10, theme.goldLight);
+    drawFourPointStar(ctx, pillX + pillW - 38, pillY + pillH / 2, 10, theme.goldLight);
 
-    // Clip text strictly inside the inner safe box of the pill so glyphs can never spill out
-    ctx.save();
-    drawRoundedRectPath(ctx, pillX + 54, pillY + 4, pillW - 108, pillH - 8, 999);
-    ctx.clip();
-    ctx.font = `800 ${fittedBadgeSize}px ${FONT_STACK}`;
-    ctx.fillStyle = "#ffffff";
-    ctx.fillText(badgeText, w / 2, pillY + pillH / 2 + 2);
-    ctx.restore();
+    drawCenteredBitmap(ctx, badgeBmp, w / 2, pillY + pillH / 2, pillW - 116);
 
     // Supporter Name directly beneath the badge
     const trimmedName = (supporterName || "").trim();
     if (trimmedName) {
       const displayName = trimmedName.toUpperCase();
-      fitFontSize(ctx, displayName, 880, 800, 46, 26);
-      ctx.fillStyle = theme.nameColor;
-      ctx.fillText(displayName, w / 2, 1166);
+      const nameBmp = renderTextBitmap(displayName, 44, 700, {
+        key: theme.nameColor,
+        color: theme.nameColor,
+      });
+      drawCenteredBitmap(ctx, nameBmp, w / 2, 1166, 860);
 
-      // Subtle decorative divider & label
       ctx.fillStyle = theme.goldDeep;
       ctx.fillRect(w / 2 - 90, 1208, 180, 3);
 
-      ctx.font = `700 20px ${FONT_STACK}`;
-      ctx.fillStyle = "#475569";
-      ctx.fillText("CAMPAIGN SUPPORTER", w / 2, 1238);
+      const labelBmp = renderTextBitmap("CAMPAIGN SUPPORTER", 20, 700, {
+        key: "#475569",
+        color: "#475569",
+      });
+      drawCenteredBitmap(ctx, labelBmp, w / 2, 1238, 600);
     } else if (!isExport) {
-      fitFontSize(ctx, "നിങ്ങളുടെ പേര് ഇവിടെ കാണാം (YOUR NAME)", 880, 700, 30, 20);
-      ctx.fillStyle = "rgba(15, 23, 42, 0.28)";
-      ctx.fillText("നിങ്ങളുടെ പേര് ഇവിടെ കാണാം (YOUR NAME)", w / 2, 1170);
+      const phNameBmp = renderTextBitmap("നിങ്ങളുടെ പേര് ഇവിടെ കാണാം (YOUR NAME)", 28, 700, {
+        key: "placeholderName",
+        color: "rgba(15, 23, 42, 0.30)",
+      });
+      drawCenteredBitmap(ctx, phNameBmp, w / 2, 1170, 860);
     }
 
     ctx.restore();
@@ -452,7 +493,6 @@
     const { cx, cy, radius } = PHOTO_SLOT;
 
     ctx.save();
-    // Ambient halo behind photo circle
     const halo = ctx.createRadialGradient(cx, cy, radius * 0.85, cx, cy, radius + 34);
     halo.addColorStop(0, "rgba(253, 224, 71, 0.35)");
     halo.addColorStop(1, "rgba(253, 224, 71, 0)");
@@ -461,7 +501,6 @@
     ctx.arc(cx, cy, radius + 34, 0, Math.PI * 2);
     ctx.fill();
 
-    // Clip to photo circle
     ctx.save();
     ctx.beginPath();
     ctx.arc(cx, cy, radius, 0, Math.PI * 2);
@@ -482,14 +521,12 @@
       ctx.scale(photoState.zoom * (photoState.flipH ? -1 : 1), photoState.zoom);
       ctx.drawImage(photoImg, -drawW / 2, -drawH / 2, drawW, drawH);
     } else {
-      // Soft mint-ivory placeholder matching reference poster
       const phGrad = ctx.createRadialGradient(cx, cy - 30, 20, cx, cy, radius);
       phGrad.addColorStop(0, "#ffffff");
       phGrad.addColorStop(1, "#d1fae5");
       ctx.fillStyle = phGrad;
       ctx.fillRect(cx - radius, cy - radius, radius * 2, radius * 2);
 
-      // Camera icon
       ctx.strokeStyle = theme.bgMid;
       ctx.lineWidth = 5;
       drawRoundedRectPath(ctx, cx - 36, cy - 42, 72, 54, 12);
@@ -498,18 +535,20 @@
       ctx.arc(cx, cy - 13, 14, 0, Math.PI * 2);
       ctx.stroke();
 
-      ctx.fillStyle = theme.bgMid;
-      ctx.textAlign = "center";
-      ctx.textBaseline = "middle";
-      ctx.font = `800 24px ${FONT_STACK}`;
-      ctx.fillText("ഫോട്ടോ ചേർക്കാം", cx, cy + 44);
-      ctx.font = `600 20px ${FONT_STACK}`;
-      ctx.fillStyle = "#475569";
-      ctx.fillText("Tap to Add Photo", cx, cy + 80);
+      const phMlBmp = renderTextBitmap("ഫോട്ടോ ചേർക്കാം", 24, 700, {
+        key: theme.bgMid,
+        color: theme.bgMid,
+      });
+      drawCenteredBitmap(ctx, phMlBmp, cx, cy + 44, radius * 1.6);
+
+      const phEnBmp = renderTextBitmap("Tap to Add Photo", 20, 600, {
+        key: "#475569",
+        color: "#475569",
+      });
+      drawCenteredBitmap(ctx, phEnBmp, cx, cy + 80, radius * 1.5);
     }
     ctx.restore();
 
-    // Double golden ring around circle
     const ringGrad = ctx.createLinearGradient(cx - radius, cy - radius, cx + radius, cy + radius);
     ringGrad.addColorStop(0, theme.goldLight);
     ringGrad.addColorStop(0.5, theme.goldMain);
@@ -546,7 +585,6 @@
     ctx.fillStyle = bgGrad;
     ctx.fillRect(0, 0, w, h);
 
-    // Center ambient radial spotlight
     const spot = ctx.createRadialGradient(w / 2, 370, 20, w / 2, 370, 520);
     spot.addColorStop(0, theme.glow);
     spot.addColorStop(1, "rgba(0, 0, 0, 0)");
@@ -558,7 +596,6 @@
     drawIslamicMandala(ctx, w - 18, 610, 235, theme.mandalaColor);
     drawIslamicArchFrame(ctx, w, h, theme);
 
-    // Subtle decorative stars
     drawFourPointStar(ctx, 290, 128, 10, theme.goldLight);
     drawFourPointStar(ctx, 760, 160, 8, theme.goldLight);
     drawFourPointStar(ctx, 165, 420, 9, theme.goldLight);
@@ -593,41 +630,47 @@
     ctx.fillStyle = "#ffffff";
     ctx.fillText(unitText, w / 2, 226);
 
-    // 7. Main Campaign Title & Campaign Date Badge (supports Malayalam + English)
+    // 7. Main Campaign Title (pixel-measured + gradient applied on offscreen bitmap)
     const mainTitle = (state.posterTitle || "പ്രവർത്തന ഫണ്ട് സമാഹരണം").trim();
     const campaignDate = (state.campaignDate || "DECEMBER 15-31").trim();
 
-    const titleGrad = ctx.createLinearGradient(0, 275, 0, 380);
-    titleGrad.addColorStop(0, "#ffffff");
-    titleGrad.addColorStop(0.55, theme.goldLight);
-    titleGrad.addColorStop(1, theme.goldMain);
+    const titleBmp = renderTextBitmap(mainTitle, 60, 700, {
+      key: `grad-${theme.id}`,
+      apply(tCtx, tw, th) {
+        const g = tCtx.createLinearGradient(0, 0, 0, th);
+        g.addColorStop(0, "#ffffff");
+        g.addColorStop(0.55, theme.goldLight);
+        g.addColorStop(1, theme.goldMain);
+        tCtx.fillStyle = g;
+      },
+    });
 
+    ctx.save();
     ctx.shadowColor = "rgba(0, 0, 0, 0.35)";
-    ctx.shadowBlur = 18;
-    ctx.shadowOffsetY = 6;
-    ctx.fillStyle = titleGrad;
-    fitFontSize(ctx, mainTitle, w - 130, 800, 68, 40);
-    ctx.fillText(mainTitle, w / 2, 330);
-    ctx.shadowBlur = 0;
-    ctx.shadowOffsetY = 0;
+    ctx.shadowBlur = 16;
+    ctx.shadowOffsetY = 5;
+    drawCenteredBitmap(ctx, titleBmp, w / 2, 330, w - 150);
+    ctx.restore();
 
     // Curved golden swash under title
     ctx.strokeStyle = theme.goldMain;
     ctx.lineWidth = 5;
     ctx.lineCap = "round";
     ctx.beginPath();
-    ctx.moveTo(w / 2 - 220, 388);
-    ctx.quadraticCurveTo(w / 2, 412, w / 2 + 220, 380);
+    ctx.moveTo(w / 2 - 220, 390);
+    ctx.quadraticCurveTo(w / 2, 414, w / 2 + 220, 382);
     ctx.stroke();
 
     // Campaign Date Pill with vector calendar icon
     if (campaignDate) {
-      const fittedDateSize = fitFontSize(ctx, campaignDate, 580, 800, 32, 22);
-      const dateTextW = measureVisualTextWidth(ctx, campaignDate);
-      const datePillW = Math.min(720, Math.max(380, Math.ceil(dateTextW + 124)));
+      const dateBmp = renderTextBitmap(campaignDate, 30, 700, {
+        key: "white",
+        color: "#ffffff",
+      });
+      const datePillW = Math.min(720, Math.max(380, dateBmp.width + 124));
       const datePillH = 58;
       const datePillX = w / 2 - datePillW / 2;
-      const datePillY = 426;
+      const datePillY = 428;
 
       drawRoundedRectPath(ctx, datePillX, datePillY, datePillW, datePillH, 16);
       ctx.fillStyle = "rgba(0, 0, 0, 0.24)";
@@ -636,7 +679,6 @@
       ctx.strokeStyle = theme.goldMain;
       ctx.stroke();
 
-      // Vector calendar icon
       const calX = datePillX + 26;
       const calY = datePillY + 14;
       ctx.strokeStyle = theme.goldLight;
@@ -652,21 +694,21 @@
       ctx.lineTo(calX + 19, calY + 6);
       ctx.stroke();
 
-      ctx.font = `800 ${fittedDateSize}px ${FONT_STACK}`;
-      ctx.fillStyle = "#ffffff";
-      ctx.fillText(campaignDate, w / 2 + 16, datePillY + datePillH / 2 + 1);
+      drawCenteredBitmap(ctx, dateBmp, w / 2 + 16, datePillY + datePillH / 2, datePillW - 92);
     }
 
     // Islamic Charity Message below date
-    fitFontSize(ctx, "“Sadaqah Does Not Decrease Wealth”", w - 160, 600, 24, 18);
-    ctx.fillStyle = theme.goldLight;
-    ctx.fillText("“Sadaqah Does Not Decrease Wealth”", w / 2, 524);
+    const quoteBmp = renderTextBitmap("“Sadaqah Does Not Decrease Wealth”", 24, 600, {
+      key: theme.goldLight,
+      color: theme.goldLight,
+    });
+    drawCenteredBitmap(ctx, quoteBmp, w / 2, 524, w - 160);
     ctx.restore();
 
     // 8. Bottom Ivory & Gold Wave + Badge + Supporter Name
     drawBottomWaveAndBanner(ctx, w, h, theme, state, opts.isExport);
 
-    // 9. Circular Supporter Photo Frame (drawn above wave overlap cleanly)
+    // 9. Circular Supporter Photo Frame
     drawPhotoCircle(ctx, state.photoImg, state.photo, theme);
   }
 
@@ -675,6 +717,7 @@
     POSTER_HEIGHT,
     PHOTO_SLOT,
     THEMES,
+    clearTextCache,
     renderPoster,
   };
 })(window);
