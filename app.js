@@ -37,12 +37,6 @@
     btnTapCirclePrompt: document.getElementById("btnTapCirclePrompt"),
     previewCanvas: document.getElementById("previewCanvas"),
     inputSupporterName: document.getElementById("inputSupporterName"),
-    inputPosterTitle: document.getElementById("inputPosterTitle"),
-    inputCampaignDate: document.getElementById("inputCampaignDate"),
-    inputBadgeText: document.getElementById("inputBadgeText"),
-    detailsDateText: document.getElementById("detailsDateText"),
-    detailsBadgeText: document.getElementById("detailsBadgeText"),
-    presetChips: Array.from(document.querySelectorAll(".preset-chip")),
     photoDropZone: document.getElementById("photoDropZone"),
     photoInput: document.getElementById("photoInput"),
     photoUploadLabel: document.getElementById("photoUploadLabel"),
@@ -246,7 +240,6 @@
 
   function bindCanvasInteractions() {
     let isDragging = false;
-    let moved = false;
     let lastX = 0;
     let lastY = 0;
 
@@ -257,8 +250,10 @@
         }
         return;
       }
+      if (e.pointerType === "touch" && !isPointInsidePhotoCircle(e.clientX, e.clientY)) {
+        return;
+      }
       isDragging = true;
-      moved = false;
       lastX = e.clientX;
       lastY = e.clientY;
       el.previewCanvas.setPointerCapture(e.pointerId);
@@ -272,7 +267,6 @@
 
       const dx = e.clientX - lastX;
       const dy = e.clientY - lastY;
-      if (Math.abs(dx) > 1 || Math.abs(dy) > 1) moved = true;
 
       state.photo.offsetX += dx * scaleX;
       state.photo.offsetY += dy * scaleY;
@@ -287,13 +281,37 @@
       if (el.previewCanvas.hasPointerCapture(e.pointerId)) {
         el.previewCanvas.releasePointerCapture(e.pointerId);
       }
-      if (!moved && isPointInsidePhotoCircle(e.clientX, e.clientY)) {
-        // Gentle tap hint without blocking drag
-      }
     };
 
     el.previewCanvas.addEventListener("pointerup", endDrag);
     el.previewCanvas.addEventListener("pointercancel", endDrag);
+
+    // Prevent page scroll on mobile only when dragging inside the photo circle
+    let touchInCircle = false;
+    el.previewCanvas.addEventListener(
+      "touchstart",
+      (e) => {
+        if (state.photoImg && e.touches.length === 1) {
+          const t = e.touches[0];
+          touchInCircle = isPointInsidePhotoCircle(t.clientX, t.clientY);
+        } else {
+          touchInCircle = false;
+        }
+      },
+      { passive: true }
+    );
+    el.previewCanvas.addEventListener(
+      "touchmove",
+      (e) => {
+        if (touchInCircle && state.photoImg) {
+          e.preventDefault();
+        }
+      },
+      { passive: false }
+    );
+    el.previewCanvas.addEventListener("touchend", () => {
+      touchInCircle = false;
+    });
 
     el.previewCanvas.addEventListener(
       "wheel",
@@ -345,43 +363,6 @@
       render();
     });
 
-    if (el.inputPosterTitle) {
-      el.inputPosterTitle.addEventListener("input", (e) => {
-        state.posterTitle = e.target.value;
-        render();
-      });
-    }
-
-    if (el.inputCampaignDate) {
-      el.inputCampaignDate.addEventListener("input", (e) => {
-        state.campaignDate = e.target.value;
-        if (el.detailsDateText) {
-          el.detailsDateText.textContent = state.campaignDate || "DECEMBER 15-31";
-        }
-        render();
-      });
-    }
-
-    if (el.inputBadgeText) {
-      el.inputBadgeText.addEventListener("input", (e) => {
-        state.badgeText = e.target.value;
-        if (el.detailsBadgeText) {
-          el.detailsBadgeText.textContent = `"${state.badgeText || "ഞാനും പങ്കാളിയായി"}"`;
-        }
-        render();
-      });
-    }
-
-    el.presetChips.forEach((chip) => {
-      chip.addEventListener("click", () => {
-        const val = chip.dataset.badge || "";
-        state.badgeText = val;
-        if (el.inputBadgeText) el.inputBadgeText.value = val;
-        if (el.detailsBadgeText) el.detailsBadgeText.textContent = `"${val}"`;
-        render();
-      });
-    });
-
     el.photoInput.addEventListener("change", (e) => {
       const file = e.target.files && e.target.files[0];
       if (file) handlePhotoFile(file);
@@ -422,16 +403,6 @@
   }
 
   async function init() {
-    if (el.inputPosterTitle && el.inputPosterTitle.value.trim()) {
-      state.posterTitle = el.inputPosterTitle.value.trim();
-    }
-    if (el.inputCampaignDate && el.inputCampaignDate.value.trim()) {
-      state.campaignDate = el.inputCampaignDate.value.trim();
-    }
-    if (el.inputBadgeText && el.inputBadgeText.value.trim()) {
-      state.badgeText = el.inputBadgeText.value.trim();
-    }
-
     bindCanvasInteractions();
     bindEvents();
     render();
